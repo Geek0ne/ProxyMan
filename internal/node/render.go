@@ -5,11 +5,12 @@ import (
 	"strings"
 )
 
-// ClashProxy renders a node as a Mihomo/Clash proxy mapping
+// ClashProxy renders a node as a Mihomo/Clash proxy mapping.
 func ClashProxy(n *Node) map[string]any {
+	typ := clashType(n.Type)
 	p := map[string]any{
 		"name":   n.Name,
-		"type":   clashType(n.Type),
+		"type":   typ,
 		"server": n.Server,
 		"port":   n.Port,
 	}
@@ -23,10 +24,27 @@ func ClashProxy(n *Node) map[string]any {
 		p["cipher"] = n.Cipher
 	}
 	if n.SNI != "" {
-		p["sni"] = n.SNI
+		if typ == "vless" || typ == "vmess" {
+			p["servername"] = n.SNI
+		} else {
+			p["sni"] = n.SNI
+		}
 	}
-	if n.TLS {
+	if n.TLS || n.Security == "reality" {
 		p["tls"] = true
+	}
+	if n.SkipCertVerify {
+		p["skip-cert-verify"] = true
+	}
+	if n.Fingerprint != "" {
+		p["client-fingerprint"] = n.Fingerprint
+	}
+	if n.Security == "reality" && n.PublicKey != "" {
+		ro := map[string]any{"public-key": n.PublicKey}
+		if n.ShortID != "" {
+			ro["short-id"] = n.ShortID
+		}
+		p["reality-opts"] = ro
 	}
 	if n.Network != "" {
 		p["network"] = n.Network
@@ -42,6 +60,9 @@ func ClashProxy(n *Node) map[string]any {
 		if len(opts) > 0 {
 			p["ws-opts"] = opts
 		}
+	}
+	if n.Network == "grpc" && n.GRPCService != "" {
+		p["grpc-opts"] = map[string]any{"grpc-service-name": n.GRPCService}
 	}
 	if n.Flow != "" {
 		p["flow"] = n.Flow
@@ -61,8 +82,10 @@ func clashType(t string) string {
 		return "ss"
 	case "shadowsocks-r", "ssr":
 		return "ssr"
-	case "hysteria", "hysteria2", "hy2":
+	case "hysteria2", "hy2":
 		return "hysteria2"
+	case "hysteria":
+		return "hysteria"
 	case "tuic":
 		return "tuic"
 	default:
@@ -70,19 +93,44 @@ func clashType(t string) string {
 	}
 }
 
-// XrayOutbound renders a node as an Xray outbound mapping
+// SupportsXray reports whether ProxyMan can render a valid Xray outbound for this node type.
+func SupportsXray(typ string) bool {
+	switch strings.ToLower(typ) {
+	case "vmess", "vless", "trojan", "shadowsocks", "ss", "socks", "socks5", "http":
+		return true
+	default:
+		return false
+	}
+}
+
+// XrayOutbound renders a node as an Xray outbound mapping.
 func XrayOutbound(n *Node) map[string]any {
+	out, err := XrayOutboundWithTag(n, fmt.Sprintf("proxy-%s", sanitise(n.Name)))
+	if err != nil {
+		return map[string]any{
+			"tag":      fmt.Sprintf("proxy-%s", sanitise(n.Name)),
+			"protocol": strings.ToLower(n.Type),
+			"settings": map[string]any{"address": n.Server, "port": n.Port},
+		}
+	}
+	return out
+}
+
+// XrayOutboundWithTag renders a node as an Xray outbound with an explicit tag,
+// returning an error for protocols Xray cannot handle directly.
+func XrayOutboundWithTag(n *Node, tag string) (map[string]any, error) {
+	protocol := strings.ToLower(n.Type)
 	settings := map[string]any{}
-	switch strings.ToLower(n.Type) {
+	switch protocol {
 	case "vmess":
-		users := []any{map[string]any{"id": n.UUID, "alterId": 0, "security": "auto"}}
+		user := map[string]any{"id": n.UUID, "alterId": 0, "security": "auto"}
 		if n.Cipher != "" && n.Cipher != "auto" {
-			users[0].(map[string]any)["security"] = n.Cipher
+			user["security"] = n.Cipher
 		}
 		settings["vnext"] = []any{map[string]any{
 			"address": n.Server,
 			"port":    n.Port,
-			"users":   users,
+			"users":   []any{user},
 		}}
 	case "vless":
 		user := map[string]any{"id": n.UUID, "encryption": "none"}
@@ -101,6 +149,7 @@ func XrayOutbound(n *Node) map[string]any {
 			"password": n.Password,
 		}}
 	case "shadowsocks", "ss":
+		protocol = "shadowsocks"
 		m := map[string]any{
 			"address":  n.Server,
 			"port":     n.Port,
@@ -110,14 +159,26 @@ func XrayOutbound(n *Node) map[string]any {
 			m["method"] = n.Cipher
 		}
 		settings["servers"] = []any{m}
+	case "socks", "socks5":
+		protocol = "socks"
+		srv := map[string]any{"address": n.Server, "port": n.Port}
+		if n.Password != "" || n.UUID != "" {
+			srv["users"] = []any{map[string]any{"user": n.UUID, "pass": n.Password}}
+		}
+		settings["servers"] = []any{srv}
+	case "http":
+		srv := map[string]any{"address": n.Server, "port": n.Port}
+		if n.Password != "" || n.UUID != "" {
+			srv["users"] = []any{map[string]any{"user": n.UUID, "pass": n.Password}}
+		}
+		settings["servers"] = []any{srv}
 	default:
-		settings["address"] = n.Server
-		settings["port"] = n.Port
+		return nil, fmt.Errorf("protocol %q is not supported by xray outbound renderer", n.Type)
 	}
 
 	out := map[string]any{
-		"tag":      fmt.Sprintf("proxy-%s", sanitise(n.Name)),
-		"protocol": strings.ToLower(n.Type),
+		"tag":      tag,
+		"protocol": protocol,
 		"settings": settings,
 	}
 
@@ -135,20 +196,53 @@ func XrayOutbound(n *Node) map[string]any {
 		}
 		stream["wsSettings"] = ws
 	}
-	if n.SNI != "" {
+	if n.Network == "grpc" && n.GRPCService != "" {
+		stream["grpcSettings"] = map[string]any{"serviceName": n.GRPCService}
+	}
+
+	if n.Security == "reality" {
+		stream["security"] = "reality"
+		rs := map[string]any{}
+		if n.SNI != "" {
+			rs["serverName"] = n.SNI
+		}
+		if n.Fingerprint != "" {
+			rs["fingerprint"] = n.Fingerprint
+		}
+		if n.PublicKey != "" {
+			rs["publicKey"] = n.PublicKey
+		}
+		if n.ShortID != "" {
+			rs["shortId"] = n.ShortID
+		}
+		if n.SpiderX != "" {
+			rs["spiderX"] = n.SpiderX
+		}
+		stream["realitySettings"] = rs
+	} else if n.SNI != "" || n.TLS || n.Security == "tls" {
 		stream["security"] = "tls"
-		tls := map[string]any{"serverName": n.SNI}
+		tls := map[string]any{}
+		if n.SNI != "" {
+			tls["serverName"] = n.SNI
+		}
+		if n.Fingerprint != "" {
+			tls["fingerprint"] = n.Fingerprint
+		}
 		if len(n.Alpn) > 0 {
 			tls["alpn"] = n.Alpn
 		}
-		stream["tlsSettings"] = tls
-	} else if n.TLS {
-		stream["security"] = "tls"
+		if n.SkipCertVerify {
+			tls["allowInsecure"] = true
+		}
+		if len(tls) > 0 {
+			stream["tlsSettings"] = tls
+		}
 	}
+
 	if len(stream) > 0 {
 		out["streamSettings"] = stream
 	}
-	return out
+	return out, nil
 }
 
 func sanitise(name string) string {

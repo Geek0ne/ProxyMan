@@ -8,7 +8,7 @@ import (
 	"github.com/spf13/viper"
 )
 
-// Config holds the ProxyMan configuration
+// Config holds the ProxyMan configuration.
 type Config struct {
 	WorkDir     string `mapstructure:"workdir"`
 	LogLevel    string `mapstructure:"loglevel"`
@@ -18,7 +18,7 @@ type Config struct {
 	ClashURL    string `mapstructure:"clash_url"`
 }
 
-// DefaultConfig returns a Config with sensible defaults
+// DefaultConfig returns a Config with sensible defaults.
 func DefaultConfig() *Config {
 	home, _ := os.UserHomeDir()
 	return &Config{
@@ -29,16 +29,14 @@ func DefaultConfig() *Config {
 	}
 }
 
-// LoadConfig loads configuration from file or environment
+// LoadConfig loads configuration from file or environment.
 func LoadConfig() *Config {
 	cfg := DefaultConfig()
 
-	// Ensure work directory exists
-	os.MkdirAll(cfg.WorkDir, 0755)
-
-	// Try to load from viper
 	if viper.IsSet("workdir") {
-		cfg.WorkDir = viper.GetString("workdir")
+		if wd := viper.GetString("workdir"); wd != "" {
+			cfg.WorkDir = wd
+		}
 	}
 	if viper.IsSet("loglevel") {
 		cfg.LogLevel = viper.GetString("loglevel")
@@ -56,10 +54,11 @@ func LoadConfig() *Config {
 		cfg.ClashURL = viper.GetString("clash_url")
 	}
 
+	_ = os.MkdirAll(cfg.WorkDir, 0o755)
 	return cfg
 }
 
-// SaveConfig saves configuration to disk
+// SaveConfig saves configuration to disk.
 func SaveConfig(cfg *Config) error {
 	viper.Set("workdir", cfg.WorkDir)
 	viper.Set("loglevel", cfg.LogLevel)
@@ -68,20 +67,31 @@ func SaveConfig(cfg *Config) error {
 	viper.Set("v2ray_url", cfg.V2RayURL)
 	viper.Set("clash_url", cfg.ClashURL)
 
-	home, _ := os.UserHomeDir()
-	configPath := filepath.Join(home, ".config", "ProxyMan")
-	os.MkdirAll(configPath, 0755)
-
-	if err := viper.WriteConfig(); err != nil {
-		// If config file doesn't exist, create it
-		if err := viper.WriteConfigAs(filepath.Join(configPath, ".ProxyMan.yaml")); err != nil {
+	if used := viper.ConfigFileUsed(); used != "" {
+		if err := os.MkdirAll(filepath.Dir(used), 0o755); err != nil {
+			return fmt.Errorf("create config dir: %w", err)
+		}
+		if err := viper.WriteConfig(); err != nil {
 			return fmt.Errorf("write config: %w", err)
 		}
+		return nil
+	}
+
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return fmt.Errorf("resolve home dir: %w", err)
+	}
+	configDir := filepath.Join(home, ".config", "ProxyMan")
+	if err := os.MkdirAll(configDir, 0o755); err != nil {
+		return fmt.Errorf("create config dir: %w", err)
+	}
+	if err := viper.WriteConfigAs(filepath.Join(configDir, ".ProxyMan.yaml")); err != nil {
+		return fmt.Errorf("write config: %w", err)
 	}
 	return nil
 }
 
-// NewSystemProxy creates a system proxy manager
+// NewSystemProxy creates a system proxy manager.
 func NewSystemProxy(cfg *Config) *SystemProxy {
 	return &SystemProxy{cfg: cfg}
 }

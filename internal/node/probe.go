@@ -119,23 +119,16 @@ func (p *Prober) probeOne(n *Node) DelayResult {
 }
 
 func trimError(msg string) string {
-	const max = 48
-	if len(msg) <= max {
-		return msg
-	}
-	return msg[:max] + "…"
+	return trim(msg, 48)
 }
 
-// Report renders probe results as a fixed-width table
+// Report renders probe results as a fixed-width table.
 func Report(results []DelayResult) string {
 	out := ""
 	out += fmt.Sprintf("  %-28s %-24s %8s\n", "NODE", "ENDPOINT", "DELAY")
 	out += "  " + repeat('-', 62) + "\n"
 	for _, r := range results {
-		endpoint := fmt.Sprintf("%s:%d", r.Server, r.Port)
-		if len(endpoint) > 24 {
-			endpoint = endpoint[:23] + "…"
-		}
+		endpoint := trim(fmt.Sprintf("%s:%d", r.Server, r.Port), 24)
 		if r.OK {
 			out += fmt.Sprintf("  %-28s %-24s %7dms\n", trim(r.Name, 28), endpoint, r.DelayMS)
 		} else {
@@ -146,10 +139,11 @@ func Report(results []DelayResult) string {
 }
 
 func trim(s string, max int) string {
-	if len(s) <= max {
+	runes := []rune(s)
+	if len(runes) <= max {
 		return s
 	}
-	return s[:max-1] + "…"
+	return string(runes[:max-1]) + "…"
 }
 
 func repeat(c byte, n int) string {
