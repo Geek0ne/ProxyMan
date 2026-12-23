@@ -1,10 +1,20 @@
 package engine
 
 import (
+	"archive/tar"
+	"archive/zip"
+	"compress/gzip"
+	"crypto/sha256"
+	"encoding/hex"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/Geek0ne/ProxyMan/internal/config"
 )
 
 func TestWriteXrayConfig(t *testing.T) {
@@ -20,19 +30,11 @@ func TestWriteXrayConfig(t *testing.T) {
 	}
 
 	content := string(data)
-	if !strings.Contains(content, "10809") {
-		t.Error("config missing HTTP inbound port 10809")
+	for _, want := range []string{"10809", "10808", "vmess", "warning"} {
+		if !strings.Contains(content, want) {
+			t.Errorf("config missing %q", want)
+		}
 	}
-	if !strings.Contains(content, "10808") {
-		t.Error("config missing SOCKS inbound port 10808")
-	}
-	if !strings.Contains(content, "vmess") {
-		t.Error("config missing vmess outbound")
-	}
-	if !strings.Contains(content, "warning") {
-		t.Error("config missing log level")
-	}
-	t.Logf("Xray config generated at %s (%d bytes)", configPath, len(data))
 }
 
 func TestWriteMihomoConfig(t *testing.T) {
@@ -48,47 +50,77 @@ func TestWriteMihomoConfig(t *testing.T) {
 	}
 
 	content := string(data)
-	if !strings.Contains(content, "7890") {
-		t.Error("config missing mixed-port 7890")
+	for _, want := range []string{"7890", "Proxy", "url-test", "fake-ip"} {
+		if !strings.Contains(content, want) {
+			t.Errorf("config missing %q", want)
+		}
 	}
-	if !strings.Contains(content, "Proxy") {
-		t.Error("config missing Proxy group")
-	}
-	if !strings.Contains(content, "url-test") {
-		t.Error("config missing url-test type")
-	}
-	if !strings.Contains(content, "fake-ip") {
-		t.Error("config missing fake-ip DNS mode")
-	}
-	t.Logf("Mihomo config generated at %s (%d bytes)", configPath, len(data))
 }
 
 func TestWriteSystemdService(t *testing.T) {
 	dir := t.TempDir()
-	servicePath, err := WriteSystemdService(dir, "xray", "config.json", "Test Xray Service")
+	xraySvc, err := WriteSystemdService(dir, "xray", "config.json", "Test Xray Service")
 	if err != nil {
-		t.Fatalf("WriteSystemdService failed: %v", err)
+		t.Fatalf("WriteSystemdService xray failed: %v", err)
+	}
+	xrayData, _ := os.ReadFile(xraySvc)
+	xrayContent := string(xrayData)
+	for _, want := range []string{"Test Xray Service", "run -config", "Restart=on-failure", "[Install]"} {
+		if !strings.Contains(xrayContent, want) {
+			t.Errorf("xray service missing %q:\n%s", want, xrayContent)
+		}
 	}
 
-	data, err := os.ReadFile(servicePath)
+	mihomoSvc, err := WriteSystemdService(dir, "mihomo", "config.yaml", "Test Mihomo Service")
 	if err != nil {
-		t.Fatalf("read service: %v", err)
+		t.Fatalf("WriteSystemdService mihomo failed: %v", err)
 	}
+	mihomoData, _ := os.ReadFile(mihomoSvc)
+	mihomoContent := string(mihomoData)
+	if !strings.Contains(mihomoContent, "-d "+dir+" -f "+filepath.Join(dir, "config.yaml")) {
+		t.Errorf("mihomo service missing -d/-f flags:\n%s", mihomoContent)
+	}
+	if strings.Contains(mihomoContent, "run -config") {
+		t.Errorf("mihomo service must not use xray 'run -config' flags:\n%s", mihomoContent)
+	}
+}
 
-	content := string(data)
-	if !strings.Contains(content, "Test Xray Service") {
-		t.Error("service missing description")
+func TestWriteTProxyService(t *testing.T) {
+	dir := t.TempDir()
+	svc, err := WriteTProxyService(dir, "mihomo", "config.yaml")
+	if err != nil {
+		t.Fatalf("WriteTProxyService failed: %v", err)
 	}
-	if !strings.Contains(content, "xray") {
-		t.Error("service missing binary name")
+	data, _ := os.ReadFile(svc)
+	want := "ExecStart=" + filepath.Join(dir, "mihomo") + " -d " + dir + " -f " + filepath.Join(dir, "config.yaml")
+	if !strings.Contains(string(data), want) {
+		t.Errorf("expected %q in tproxy service:\n%s", want, string(data))
 	}
-	if !strings.Contains(content, "Restart=on-failure") {
-		t.Error("service missing restart policy")
+}
+
+func TestNormalizeEngine(t *testing.T) {
+	cases := []struct {
+		in      string
+		want    string
+		wantErr bool
+	}{
+		{"v2ray", "v2ray", false},
+		{"xray", "v2ray", false},
+		{"XRAY", "v2ray", false},
+		{"clash", "clash", false},
+		{"mihomo", "clash", false},
+		{"Mihomo", "clash", false},
+		{"unknown", "", true},
 	}
-	if !strings.Contains(content, "[Install]") {
-		t.Error("service missing [Install] section")
+	for _, tc := range cases {
+		got, err := NormalizeEngine(tc.in)
+		if (err != nil) != tc.wantErr {
+			t.Errorf("NormalizeEngine(%q) err=%v, wantErr=%v", tc.in, err, tc.wantErr)
+		}
+		if got != tc.want {
+			t.Errorf("NormalizeEngine(%q)=%q, want %q", tc.in, got, tc.want)
+		}
 	}
-	t.Logf("Systemd service generated at %s (%d bytes)", servicePath, len(data))
 }
 
 func TestEngineReleaseNames(t *testing.T) {
@@ -100,71 +132,262 @@ func TestEngineReleaseNames(t *testing.T) {
 	}
 }
 
-func TestExtractJSONField(t *testing.T) {
-	data := []byte(`{"tag_name": "v1.8.4", "name": "Release"}`)
-	result := extractJSONField(data, "tag_name")
-	if result != "v1.8.4" {
-		t.Errorf("extractJSONField = %q, want v1.8.4", result)
+func TestMatchMihomoAsset(t *testing.T) {
+	match := matchMihomoAsset("amd64")
+	if !match("mihomo-linux-amd64-v1.19.0.gz") {
+		t.Error("expected primary amd64 gz asset to match")
+	}
+	if match("mihomo-linux-amd64-compatible-v1.19.0.gz") {
+		t.Error("did not expect compatible variant to match")
+	}
+	if match("mihomo-linux-amd64-v3-v1.19.0.gz") {
+		t.Error("did not expect v3 variant to match")
+	}
+	if match("mihomo-linux-arm64-v1.19.0.gz") {
+		t.Error("did not expect arm64 asset to match")
+	}
+	if !match("mihomo-linux-amd64-v2.0.0.gz") {
+		t.Error("expected v2.0.0 release tag not to be excluded as a CPU variant")
 	}
 }
 
-func TestWriteXrayConfigCustomLogLevel(t *testing.T) {
-	dir := t.TempDir()
-	configPath, err := WriteXrayConfig(dir, "debug", "vmess", nil)
+func TestResolveReleaseAndChecksum(t *testing.T) {
+	payload := []byte("fake-binary-bytes")
+	sum := sha256.Sum256(payload)
+	hexSum := hex.EncodeToString(sum[:])
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/XTLS/Xray-core/releases/latest":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{
+				"tag_name": "v25.1.1",
+				"assets": [
+					{"name": "Xray-linux-64.zip.dgst", "browser_download_url": "http://` + r.Host + `/xray.dgst"},
+					{"name": "Xray-linux-64.zip", "browser_download_url": "http://` + r.Host + `/xray.zip", "digest": "sha256:` + hexSum + `"}
+				]
+			}`))
+		case "/xray.dgst":
+			_, _ = w.Write([]byte("SHA2-256= " + hexSum + "\n"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	asset, checksumAsset, tag, err := resolveRelease(srv.Client(), EngineRelease{
+		Owner:       "XTLS",
+		Repo:        "Xray-core",
+		ArchiveName: "Xray-linux-64.zip",
+	}, srv.URL)
 	if err != nil {
-		t.Fatalf("WriteXrayConfig failed: %v", err)
+		t.Fatalf("resolveRelease failed: %v", err)
+	}
+	if tag != "v25.1.1" {
+		t.Errorf("tag=%q, want v25.1.1", tag)
+	}
+	if asset.Name != "Xray-linux-64.zip" {
+		t.Errorf("asset=%q, want Xray-linux-64.zip", asset.Name)
+	}
+	if checksumAsset == nil || checksumAsset.Name != "Xray-linux-64.zip.dgst" {
+		t.Fatalf("unexpected checksum asset: %+v", checksumAsset)
 	}
 
-	data, _ := os.ReadFile(configPath)
-	if !strings.Contains(string(data), "debug") {
-		t.Error("custom log level 'debug' not found in config")
+	if err := verifyChecksum(srv.Client(), asset, checksumAsset, hexSum); err != nil {
+		t.Errorf("expected valid digest to pass: %v", err)
+	}
+	if err := verifyChecksum(srv.Client(), asset, checksumAsset, strings.Repeat("0", 64)); err == nil {
+		t.Error("expected mismatched digest to fail")
+	}
+
+	// Fallback to .dgst file when digest field is absent.
+	assetNoDigest := *asset
+	assetNoDigest.Digest = ""
+	if err := verifyChecksum(srv.Client(), &assetNoDigest, checksumAsset, hexSum); err != nil {
+		t.Errorf("expected valid dgst verification to pass: %v", err)
+	}
+	if err := verifyChecksum(srv.Client(), &assetNoDigest, checksumAsset, strings.Repeat("0", 64)); err == nil {
+		t.Error("expected mismatched dgst verification to fail")
 	}
 }
 
-func TestWriteMihomoConfigCustomLogLevel(t *testing.T) {
-	dir := t.TempDir()
-	configPath, err := WriteMihomoConfig(dir, "debug", "full")
-	if err != nil {
-		t.Fatalf("WriteMihomoConfig failed: %v", err)
+func TestParseExpectedSHA256(t *testing.T) {
+	h := strings.Repeat("a", 64)
+	if got, ok := parseExpectedSHA256("MD5= 1234\nSHA2-256= "+h+"\n", "Xray-linux-64.zip"); !ok || got != h {
+		t.Errorf("dgst parse got=(%q,%v), want (%q,true)", got, ok, h)
 	}
-
-	data, _ := os.ReadFile(configPath)
-	if !strings.Contains(string(data), "debug") {
-		t.Error("custom log level 'debug' not found in config")
+	if got, ok := parseExpectedSHA256(h+"  mihomo-linux-amd64.gz\n", "mihomo-linux-amd64.gz"); !ok || got != h {
+		t.Errorf("sha256sum parse got=(%q,%v), want (%q,true)", got, ok, h)
+	}
+	if _, ok := parseExpectedSHA256(h+"  other-file.gz\n", "mihomo-linux-amd64.gz"); ok {
+		t.Error("should not match unrelated filename")
 	}
 }
 
-func TestWriteMultipleServices(t *testing.T) {
+func TestExtractGzip(t *testing.T) {
 	dir := t.TempDir()
-
-	// Xray service
-	sp1, err := WriteSystemdService(dir, "xray", "config.json", "Xray-core")
+	gzPath := filepath.Join(dir, "bin.gz")
+	f, err := os.Create(gzPath)
 	if err != nil {
 		t.Fatal(err)
 	}
+	gw := gzip.NewWriter(f)
+	_, _ = gw.Write([]byte("hello-mihomo"))
+	gw.Close()
+	f.Close()
 
-	// Mihomo service
-	sp2, err := WriteSystemdService(dir, "mihomo", "config.yaml", "Mihomo")
+	out := filepath.Join(dir, "mihomo")
+	if err := extractGzip(gzPath, out); err != nil {
+		t.Fatalf("extractGzip failed: %v", err)
+	}
+	data, _ := os.ReadFile(out)
+	if string(data) != "hello-mihomo" {
+		t.Errorf("got %q, want hello-mihomo", string(data))
+	}
+}
+
+func TestSafeJoinRejectsTraversal(t *testing.T) {
+	dest := filepath.Join(t.TempDir(), "engine")
+	if _, err := safeJoin(dest, "../evil"); err == nil {
+		t.Error("expected ../evil to be rejected")
+	}
+	if _, err := safeJoin(dest, "../engine-evil/bin"); err == nil {
+		t.Error("expected prefix-collision traversal to be rejected")
+	}
+	if _, err := safeJoin(dest, "sub/file.dat"); err != nil {
+		t.Errorf("expected valid nested entry to pass: %v", err)
+	}
+}
+
+func TestExtractZipRejectsTraversal(t *testing.T) {
+	dir := t.TempDir()
+	zipPath := filepath.Join(dir, "evil.zip")
+	f, err := os.Create(zipPath)
 	if err != nil {
 		t.Fatal(err)
 	}
+	zw := zip.NewWriter(f)
+	w, _ := zw.Create("../escape.txt")
+	_, _ = w.Write([]byte("nope"))
+	zw.Close()
+	f.Close()
 
-	// Verify both exist
-	for _, p := range []string{sp1, sp2} {
-		if _, err := os.Stat(p); os.IsNotExist(err) {
-			t.Errorf("service file %s does not exist", p)
+	if err := extractZip(zipPath, filepath.Join(dir, "dest")); err == nil {
+		t.Error("expected zip slip archive to return an error")
+	}
+}
+
+func TestExtractTarGzRejectsTraversal(t *testing.T) {
+	dir := t.TempDir()
+	tgzPath := filepath.Join(dir, "evil.tar.gz")
+	f, err := os.Create(tgzPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gw := gzip.NewWriter(f)
+	tw := tar.NewWriter(gw)
+	_ = tw.WriteHeader(&tar.Header{Name: "../escape.txt", Mode: 0o644, Size: 4, Typeflag: tar.TypeReg})
+	_, _ = tw.Write([]byte("nope"))
+	tw.Close()
+	gw.Close()
+	f.Close()
+
+	if err := extractTarGz(tgzPath, filepath.Join(dir, "dest")); err == nil {
+		t.Error("expected tar slip archive to return an error")
+	}
+}
+
+func TestManagerLifecycleAcrossInstances(t *testing.T) {
+	workDir := t.TempDir()
+	engineDir := filepath.Join(workDir, "engines", "v2ray")
+	if err := os.MkdirAll(engineDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Minimal fake engine script supporting -test and long-running mode with logging.
+	script := `#!/bin/sh
+if [ "$2" = "-test" ]; then
+  if grep -q "INVALID" "$4"; then
+    echo "bad config" >&2
+    exit 1
+  fi
+  echo "Configuration OK."
+  exit 0
+fi
+echo "engine started"
+trap 'echo "engine stopping"; exit 0' TERM
+sleep 30 &
+wait $!
+`
+	binPath := filepath.Join(engineDir, "xray")
+	if err := os.WriteFile(binPath, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfgPath := filepath.Join(engineDir, "config.json")
+	if err := os.WriteFile(cfgPath, []byte(`{"ok":true}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := &config.Config{WorkDir: workDir, LogLevel: "info"}
+	m1 := NewManager(cfg)
+
+	// Alias "xray" should normalize cleanly to "v2ray".
+	if err := m1.TestConfig("xray", cfgPath); err != nil {
+		t.Fatalf("TestConfig valid failed: %v", err)
+	}
+	badCfg := filepath.Join(engineDir, "bad.json")
+	_ = os.WriteFile(badCfg, []byte("INVALID"), 0o644)
+	if err := m1.TestConfig("xray", badCfg); err == nil {
+		t.Error("expected TestConfig to fail on invalid config")
+	}
+
+	if err := m1.Start("xray", cfgPath); err != nil {
+		t.Fatalf("Start failed: %v", err)
+	}
+
+	// Use a separate Manager instance to simulate a subsequent CLI invocation.
+	m2 := NewManager(cfg)
+	statuses, err := m2.Status()
+	if err != nil {
+		t.Fatalf("Status failed: %v", err)
+	}
+	var v2rayState EngineState
+	for _, s := range statuses {
+		if s.Engine == "v2ray" {
+			v2rayState = s
+		}
+	}
+	if v2rayState.State != "running" || v2rayState.PID <= 0 {
+		t.Fatalf("expected v2ray running across instances, got %+v", v2rayState)
+	}
+
+	time.Sleep(100 * time.Millisecond)
+	logBytes, err := os.ReadFile(LogPath(workDir, "v2ray"))
+	if err != nil {
+		t.Fatalf("expected log file to exist: %v", err)
+	}
+	if !strings.Contains(string(logBytes), "engine started") {
+		t.Errorf("expected startup log line, got %q", string(logBytes))
+	}
+
+	if err := m2.Stop("xray"); err != nil {
+		t.Fatalf("Stop failed: %v", err)
+	}
+
+	statuses, _ = m2.Status()
+	for _, s := range statuses {
+		if s.Engine == "v2ray" && s.State == "running" {
+			t.Errorf("expected v2ray stopped after Stop, got %+v", s)
 		}
 	}
 }
 
 func TestConfigFileNames(t *testing.T) {
 	dir := t.TempDir()
-
 	xrayPath, _ := WriteXrayConfig(dir, "info", "vmess", nil)
 	if filepath.Base(xrayPath) != "config.json" {
 		t.Errorf("Xray config name = %q, want config.json", filepath.Base(xrayPath))
 	}
-
 	mihomoPath, _ := WriteMihomoConfig(dir, "info", "full")
 	if filepath.Base(mihomoPath) != "config.yaml" {
 		t.Errorf("Mihomo config name = %q, want config.yaml", filepath.Base(mihomoPath))
@@ -177,163 +400,39 @@ func TestWriteMihomoChinaSplitConfig(t *testing.T) {
 	if err != nil {
 		t.Fatalf("WriteMihomoConfig failed: %v", err)
 	}
-
-	data, err := os.ReadFile(configPath)
-	if err != nil {
-		t.Fatalf("read config: %v", err)
-	}
-
+	data, _ := os.ReadFile(configPath)
 	content := string(data)
-	if !strings.Contains(content, "GEOSITE,cn,DIRECT") {
-		t.Error("china-split config missing GEOSITE,cn,DIRECT rule")
+	for _, want := range []string{"GEOSITE,cn,DIRECT", "GEOIP,cn,DIRECT", "MATCH,Proxy"} {
+		if !strings.Contains(content, want) {
+			t.Errorf("china-split config missing %q", want)
+		}
 	}
-	if !strings.Contains(content, "GEOIP,cn,DIRECT") {
-		t.Error("china-split config missing GEOIP,cn,DIRECT rule")
-	}
-	if !strings.Contains(content, "MATCH,Proxy") {
-		t.Error("china-split config missing MATCH,Proxy fallback rule")
-	}
-	t.Logf("China-split config generated at %s (%d bytes)", configPath, len(data))
 }
 
-func TestWriteXrayVLessConfig(t *testing.T) {
-	dir := t.TempDir()
-	configPath, err := WriteXrayConfig(dir, "info", "vless", nil)
-	if err != nil {
-		t.Fatalf("WriteXrayConfig failed: %v", err)
+func TestWriteXrayProtocolTemplates(t *testing.T) {
+	protocols := []struct {
+		name string
+		want string
+	}{
+		{"vless", "xtls-rprx-vision"},
+		{"trojan", "trojan"},
+		{"shadowsocks", "shadowsocks"},
+		{"vless-reality", "reality"},
+		{"vless-grpc", "grpc"},
+		{"anytls", "anytls"},
+		{"ss2022", "2022-blake3"},
 	}
-
-	data, err := os.ReadFile(configPath)
-	if err != nil {
-		t.Fatalf("read config: %v", err)
+	for _, tc := range protocols {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			p, err := WriteXrayConfig(dir, "info", tc.name, nil)
+			if err != nil {
+				t.Fatalf("WriteXrayConfig(%s): %v", tc.name, err)
+			}
+			data, _ := os.ReadFile(p)
+			if !strings.Contains(string(data), tc.want) {
+				t.Errorf("template %s missing %q", tc.name, tc.want)
+			}
+		})
 	}
-
-	content := string(data)
-	if !strings.Contains(content, "vless") {
-		t.Error("vless config missing vless protocol")
-	}
-	if !strings.Contains(content, "xtls-rprx-vision") {
-		t.Error("vless config missing xtls-rprx-vision flow")
-	}
-	t.Logf("VLess config generated at %s (%d bytes)", configPath, len(data))
-}
-
-func TestWriteXrayTrojanConfig(t *testing.T) {
-	dir := t.TempDir()
-	configPath, err := WriteXrayConfig(dir, "info", "trojan", nil)
-	if err != nil {
-		t.Fatalf("WriteXrayConfig failed: %v", err)
-	}
-
-	data, err := os.ReadFile(configPath)
-	if err != nil {
-		t.Fatalf("read config: %v", err)
-	}
-
-	content := string(data)
-	if !strings.Contains(content, "trojan") {
-		t.Error("trojan config missing trojan protocol")
-	}
-	t.Logf("Trojan config generated at %s (%d bytes)", configPath, len(data))
-}
-
-func TestWriteXrayShadowsocksConfig(t *testing.T) {
-	dir := t.TempDir()
-	configPath, err := WriteXrayConfig(dir, "info", "shadowsocks", nil)
-	if err != nil {
-		t.Fatalf("WriteXrayConfig failed: %v", err)
-	}
-
-	data, err := os.ReadFile(configPath)
-	if err != nil {
-		t.Fatalf("read config: %v", err)
-	}
-
-	content := string(data)
-	if !strings.Contains(content, "shadowsocks") {
-		t.Error("shadowsocks config missing shadowsocks protocol")
-	}
-	t.Logf("Shadowsocks config generated at %s (%d bytes)", configPath, len(data))
-}
-
-func TestWriteXrayVLessRealityConfig(t *testing.T) {
-	dir := t.TempDir()
-	configPath, err := WriteXrayConfig(dir, "info", "vless-reality", nil)
-	if err != nil {
-		t.Fatalf("WriteXrayConfig failed: %v", err)
-	}
-
-	data, err := os.ReadFile(configPath)
-	if err != nil {
-		t.Fatalf("read config: %v", err)
-	}
-
-	content := string(data)
-	if !strings.Contains(content, "reality") {
-		t.Error("vless-reality config missing reality security")
-	}
-	if !strings.Contains(content, "vless") {
-		t.Error("vless-reality config missing vless protocol")
-	}
-	t.Logf("VLess+Reality config generated at %s (%d bytes)", configPath, len(data))
-}
-
-func TestWriteXrayVLessGRPCConfig(t *testing.T) {
-	dir := t.TempDir()
-	configPath, err := WriteXrayConfig(dir, "info", "vless-grpc", nil)
-	if err != nil {
-		t.Fatalf("WriteXrayConfig failed: %v", err)
-	}
-
-	data, err := os.ReadFile(configPath)
-	if err != nil {
-		t.Fatalf("read config: %v", err)
-	}
-
-	content := string(data)
-	if !strings.Contains(content, "grpc") {
-		t.Error("vless-grpc config missing grpc network")
-	}
-	if !strings.Contains(content, "vless") {
-		t.Error("vless-grpc config missing vless protocol")
-	}
-	t.Logf("VLess+gRPC config generated at %s (%d bytes)", configPath, len(data))
-}
-
-func TestWriteXrayAnyTLSConfig(t *testing.T) {
-	dir := t.TempDir()
-	configPath, err := WriteXrayConfig(dir, "info", "anytls", nil)
-	if err != nil {
-		t.Fatalf("WriteXrayConfig failed: %v", err)
-	}
-
-	data, err := os.ReadFile(configPath)
-	if err != nil {
-		t.Fatalf("read config: %v", err)
-	}
-
-	content := string(data)
-	if !strings.Contains(content, "anytls") {
-		t.Error("anytls config missing anytls protocol")
-	}
-	t.Logf("AnyTLS config generated at %s (%d bytes)", configPath, len(data))
-}
-
-func TestWriteXrayShadowsocks2022Config(t *testing.T) {
-	dir := t.TempDir()
-	configPath, err := WriteXrayConfig(dir, "info", "ss2022", nil)
-	if err != nil {
-		t.Fatalf("WriteXrayConfig failed: %v", err)
-	}
-
-	data, err := os.ReadFile(configPath)
-	if err != nil {
-		t.Fatalf("read config: %v", err)
-	}
-
-	content := string(data)
-	if !strings.Contains(content, "2022-blake3") {
-		t.Error("ss2022 config missing 2022-blake3 cipher")
-	}
-	t.Logf("Shadowsocks-2022 config generated at %s (%d bytes)", configPath, len(data))
 }

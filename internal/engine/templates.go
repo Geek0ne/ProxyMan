@@ -351,6 +351,7 @@ type TemplateData struct {
 	EngineDir   string
 	BinaryPath  string
 	ConfigPath  string
+	ExecArgs    string
 	Description string
 }
 
@@ -362,7 +363,7 @@ After=network.target
 [Service]
 Type=simple
 WorkingDirectory={{.EngineDir}}
-ExecStart={{.BinaryPath}} run -config {{.ConfigPath}}
+ExecStart={{.BinaryPath}} {{.ExecArgs}}
 Restart=on-failure
 RestartSec=5
 LimitNOFILE=65535
@@ -373,9 +374,6 @@ WantedBy=multi-user.target
 
 // ==================== 模板数据 ====================
 
-// ProxyConfigData 代理配置参数
-// ProxyConfigData 代理配置参数
-// ProxyConfigData 代理配置参数
 // ProxyConfigData 代理配置参数
 type ProxyConfigData struct {
 	Protocol    string
@@ -491,10 +489,16 @@ func WriteMihomoConfig(engineDir string, logLevel string, splitMode string) (str
 
 // WriteSystemdService 生成 systemd 服务文件
 func WriteSystemdService(engineDir, binaryName, configName, description string) (string, error) {
+	configPath := filepath.Join(engineDir, configName)
+	execArgs := fmt.Sprintf("run -config %s", configPath)
+	if binaryName == "mihomo" || binaryName == "clash" {
+		execArgs = fmt.Sprintf("-d %s -f %s", engineDir, configPath)
+	}
 	data := TemplateData{
 		EngineDir:   engineDir,
 		BinaryPath:  filepath.Join(engineDir, binaryName),
-		ConfigPath:  filepath.Join(engineDir, configName),
+		ConfigPath:  configPath,
+		ExecArgs:    execArgs,
 		Description: description,
 	}
 
@@ -519,6 +523,11 @@ func WriteSystemdService(engineDir, binaryName, configName, description string) 
 
 // WriteTProxyService 生成 TProxy 透明代理 systemd 服务
 func WriteTProxyService(engineDir, binaryName, configName string) (string, error) {
+	configPath := filepath.Join(engineDir, configName)
+	execArgs := fmt.Sprintf("run -config %s", configPath)
+	if binaryName == "mihomo" || binaryName == "clash" {
+		execArgs = fmt.Sprintf("-d %s -f %s", engineDir, configPath)
+	}
 	tproxyService := `[Unit]
 Description=ProxyMan TProxy Transparent Proxy
 After=network.target
@@ -536,7 +545,7 @@ ExecStartPre=/sbin/iptables -t mangle -A PROXYMAN -d 224.0.0.0/4 -j RETURN
 ExecStartPre=/sbin/iptables -t mangle -A PROXYMAN -d 240.0.0.0/4 -j RETURN
 ExecStartPre=/sbin/iptables -t mangle -A PREROUTING -p tcp -j PROXYMAN
 ExecStartPre=/sbin/iptables -t mangle -A PREROUTING -p udp -j PROXYMAN
-ExecStart=%s -d %s
+ExecStart=%s %s
 ExecStopPost=/sbin/iptables -t mangle -D PREROUTING -p tcp -j PROXYMAN
 ExecStopPost=/sbin/iptables -t mangle -D PREROUTING -p udp -j PROXYMAN
 ExecStopPost=/sbin/iptables -t mangle -F PROXYMAN
@@ -558,7 +567,7 @@ WantedBy=multi-user.target
 
 	content := fmt.Sprintf(tproxyService,
 		filepath.Join(engineDir, binaryName),
-		filepath.Join(engineDir, configName),
+		execArgs,
 	)
 	if _, err := f.WriteString(content); err != nil {
 		return "", fmt.Errorf("write tproxy service: %w", err)
