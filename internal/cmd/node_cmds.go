@@ -12,18 +12,24 @@ import (
 	"github.com/Geek0ne/ProxyMan/internal/config"
 	"github.com/Geek0ne/ProxyMan/internal/engine"
 	"github.com/Geek0ne/ProxyMan/internal/node"
-	"github.com/Geek0ne/ProxyMan/internal/parser"
 	"github.com/spf13/cobra"
 )
 
 // dryRun is the global --dry-run switch: every write is simulated, not performed.
 var dryRun bool
 
-// probe tuning, bound to flags on the probe command
 var (
 	probeTimeout time.Duration
 	probeJobs    int
+	applyNode    string
+	followLogs   bool
 )
+
+func warnStoreLoadError(store *node.Store) {
+	if err := store.LoadError(); err != nil {
+		fmt.Fprintf(os.Stderr, "warning: could not load existing node store (%v); a backup copy was preserved\n", err)
+	}
+}
 
 // ==================== list ====================
 var listCmd = &cobra.Command{
@@ -33,11 +39,12 @@ var listCmd = &cobra.Command{
 	RunE: func(cmd *cobra.Command, args []string) error {
 		cfg := config.LoadConfig()
 		store := node.NewStore(cfg.WorkDir)
+		warnStoreLoadError(store)
 		nodes := store.List()
 
 		if len(nodes) == 0 {
 			fmt.Println("No nodes stored yet.")
-			fmt.Println("Import some with: ProxyMan import \"vmess://...\"")
+			fmt.Println("Import some with: ProxyMan import \"vmess://...\" --store")
 			return nil
 		}
 
@@ -53,7 +60,7 @@ var listCmd = &cobra.Command{
 				i+1,
 				truncate(n.Name, 26),
 				n.Type,
-				fmt.Sprintf("%s:%d", n.Server, n.Port),
+				truncate(fmt.Sprintf("%s:%d", n.Server, n.Port), 22),
 				delay,
 			)
 		}
@@ -69,8 +76,13 @@ var removeCmd = &cobra.Command{
 	RunE: func(cmd *cobra.Command, args []string) error {
 		cfg := config.LoadConfig()
 		store := node.NewStore(cfg.WorkDir)
+		warnStoreLoadError(store)
 		if !store.Remove(args[0]) {
 			return fmt.Errorf("node not found: %s", args[0])
+		}
+		if dryRun {
+			fmt.Printf("[DRY RUN] would remove node %q from %s\n", args[0], store.Path())
+			return nil
 		}
 		if err := store.Save(); err != nil {
 			return err
@@ -92,6 +104,7 @@ for 'list'.`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		cfg := config.LoadConfig()
 		store := node.NewStore(cfg.WorkDir)
+		warnStoreLoadError(store)
 
 		var targets []*node.Node
 		if len(args) == 0 {
@@ -123,6 +136,10 @@ for 'list'.`,
 				store.RecordDelay(r.Name, r.DelayMS)
 			}
 		}
+		if dryRun {
+			fmt.Printf("\n[DRY RUN] %d/%d reachable (results not cached)\n", reachable, len(results))
+			return nil
+		}
 		if err := store.Save(); err != nil {
 			fmt.Printf("  (warning: could not cache results: %v)\n", err)
 		}
@@ -132,19 +149,22 @@ for 'list'.`,
 }
 
 // ==================== apply ====================
-// applyCmd writes the stored node set into an engine configuration file.
 var applyCmd = &cobra.Command{
 	Use:   "apply [engine] [mode]",
 	Short: "Write stored nodes into an engine config",
-	Long: `Render every stored node into the configuration file of the chosen engine.
+	Long: `Render stored nodes into the configuration file of the chosen engine.
 
   mode: full         all traffic through the proxy group (default)
         china-split  domestic traffic direct, international via proxy
 
-Use --dry-run to preview the generated file without writing it.`,
+Use --node to pick the default active node (for Xray, the fastest probed
+node is used automatically when omitted). Use --dry-run to preview without writing.`,
 	Args: cobra.RangeArgs(1, 2),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		engineName := strings.ToLower(args[0])
+		canonical, err := engine.NormalizeEngine(args[0])
+		if err != nil {
+			return err
+		}
 		mode := node.SplitFull
 		if len(args) == 2 {
 			mode = node.SplitMode(args[1])
@@ -155,19 +175,10 @@ Use --dry-run to preview the generated file without writing it.`,
 
 		cfg := config.LoadConfig()
 		store := node.NewStore(cfg.WorkDir)
+		warnStoreLoadError(store)
 		nodes := store.List()
 		if len(nodes) == 0 {
-			return fmt.Errorf("no nodes stored — run 'ProxyMan import' first")
-		}
-
-		var canonical string
-		switch engineName {
-		case "v2ray", "xray":
-			canonical = "v2ray"
-		case "clash", "mihomo":
-			canonical = "clash"
-		default:
-			return fmt.Errorf("unsupported engine: %s (use v2ray or clash)", engineName)
+			return fmt.Errorf("no nodes stored — run 'ProxyMan import --store' first")
 		}
 
 		engineDir := filepath.Join(cfg.WorkDir, "engines", canonical)
@@ -176,13 +187,12 @@ Use --dry-run to preview the generated file without writing it.`,
 		}
 
 		gen := node.NewGenerator(engineDir, cfg.LogLevel, mode)
+		gen.DefaultNode = applyNode
 
-		// dry-run renders to memory and never touches the filesystem
 		if dryRun {
 			var (
 				path    string
 				content string
-				err     error
 			)
 			if canonical == "v2ray" {
 				path, content, err = gen.RenderXray(nodes)
@@ -192,7 +202,7 @@ Use --dry-run to preview the generated file without writing it.`,
 			if err != nil {
 				return err
 			}
-			fmt.Printf("=== DRY RUN — nothing written ===\n")
+			fmt.Println("=== DRY RUN — nothing written ===")
 			fmt.Printf("Target: %s\n", path)
 			fmt.Printf("Nodes:  %d   Split: %s\n\n", len(nodes), mode)
 			fmt.Println(content)
@@ -200,10 +210,7 @@ Use --dry-run to preview the generated file without writing it.`,
 			return nil
 		}
 
-		var (
-			path string
-			err  error
-		)
+		var path string
 		if canonical == "v2ray" {
 			path, err = gen.WriteXray(nodes)
 		} else {
@@ -236,33 +243,25 @@ var logCmd = &cobra.Command{
   -f, --follow   stream new log lines as they appear`,
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		engineName := strings.ToLower(args[0])
-		cfg := config.LoadConfig()
-
-		var canonical string
-		switch engineName {
-		case "v2ray", "xray":
-			canonical = "v2ray"
-		case "clash", "mihomo":
-			canonical = "clash"
-		default:
-			return fmt.Errorf("unsupported engine: %s (use v2ray or clash)", engineName)
+		canonical, err := engine.NormalizeEngine(args[0])
+		if err != nil {
+			return err
 		}
+		cfg := config.LoadConfig()
 
 		engineDir := filepath.Join(cfg.WorkDir, "engines", canonical)
 		if _, err := os.Stat(engineDir); os.IsNotExist(err) {
 			return fmt.Errorf("%s is not installed. Run 'ProxyMan install %s' first", canonical, canonical)
 		}
 
-		// Collect candidate log locations, newest first.
-		var candidates []string
+		// Prefer the log file written by 'ProxyMan start'.
+		candidates := []string{
+			engine.LogPath(cfg.WorkDir, canonical),
+			filepath.Join(cfg.WorkDir, "logs", canonical+".txt"),
+		}
 		for _, name := range []string{"access.log", "error.log", "engine.log", "proxy.log"} {
 			candidates = append(candidates, filepath.Join(engineDir, name))
 		}
-		candidates = append(candidates,
-			filepath.Join(cfg.WorkDir, "logs", canonical+".log"),
-			filepath.Join(cfg.WorkDir, "logs", canonical+".txt"),
-		)
 
 		var logFile string
 		for _, c := range candidates {
@@ -271,10 +270,19 @@ var logCmd = &cobra.Command{
 				break
 			}
 		}
+		// When following, accept an existing empty log file created at startup.
+		if logFile == "" && followLogs {
+			for _, c := range candidates {
+				if fi, err := os.Stat(c); err == nil && !fi.IsDir() {
+					logFile = c
+					break
+				}
+			}
+		}
 		if logFile == "" {
 			return fmt.Errorf(
-				"no log file found for %s\nsearched:\n  %s\n\nhint: engines only write logs when started with a log path configured",
-				canonical, strings.Join(candidates, "\n  "))
+				"no log file found for %s\nsearched:\n  %s\n\nhint: start the engine with 'ProxyMan start %s' to capture logs automatically",
+				canonical, strings.Join(candidates, "\n  "), canonical)
 		}
 
 		fmt.Printf("Log: %s\n", logFile)
@@ -284,8 +292,6 @@ var logCmd = &cobra.Command{
 		return streamFile(logFile, followLogs)
 	},
 }
-
-var followLogs bool
 
 func streamFile(path string, follow bool) error {
 	f, err := os.Open(path)
@@ -306,10 +312,9 @@ func streamFile(path string, follow bool) error {
 		return nil
 	}
 
-	// Follow mode: poll the file for appended lines.
 	fmt.Println("[following — press Ctrl-C to stop]")
 	offset, _ := f.Seek(0, 1)
-	ticker := time.NewTicker(2 * time.Second)
+	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	for range ticker.C {
 		fi, err := os.Stat(path)
@@ -322,7 +327,9 @@ func streamFile(path string, follow bool) error {
 		if fi.Size() == offset {
 			continue
 		}
-		f.Seek(offset, 0)
+		if _, err := f.Seek(offset, 0); err != nil {
+			return err
+		}
 		rd := bufio.NewReader(f)
 		for {
 			line, err := rd.ReadString('\n')
@@ -339,10 +346,11 @@ func streamFile(path string, follow bool) error {
 }
 
 func truncate(s string, max int) string {
-	if len(s) <= max {
+	runes := []rune(s)
+	if len(runes) <= max {
 		return s
 	}
-	return s[:max-1] + "…"
+	return string(runes[:max-1]) + "…"
 }
 
 func init() {
@@ -353,6 +361,8 @@ func init() {
 	probeCmd.Flags().IntVar(&probeJobs, "jobs", node.DefaultProbeJobs,
 		fmt.Sprintf("concurrent probes (1-%d)", node.MaxProbeJobs))
 
+	applyCmd.Flags().StringVar(&applyNode, "node", "", "preferred default node name")
+
 	rootCmd.PersistentFlags().BoolVar(&dryRun, "dry-run", false, "simulate write operations without persisting them")
 
 	rootCmd.AddCommand(listCmd)
@@ -361,7 +371,3 @@ func init() {
 	rootCmd.AddCommand(applyCmd)
 	rootCmd.AddCommand(logCmd)
 }
-
-// ensure the imports used by import --apply stay referenced
-var _ = engine.NewManager
-var _ = parser.DetectProtocol

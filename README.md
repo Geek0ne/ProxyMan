@@ -3,11 +3,11 @@
 > **One binary to rule them all — manage Xray and Mihomo, every protocol, one command.**
 > 一个二进制，管好双引擎。全协议，一条命令。
 >
-> **当前版本 v1.1.0** — 新增节点库、测速、日志与 dry-run 预演
+> **当前版本 v1.2.0** — 修复进程管理与校验流程，完善协议解析、配置自检与 arm64 支持
 
 [![Go](https://img.shields.io/badge/Go-1.26%2B-00ADD8?style=flat&logo=go&logoColor=white)](https://golang.org)
 [![License](https://img.shields.io/badge/License-MIT-FF6B35?style=flat&logo=opensourceinitiative&logoColor=white)](LICENSE)
-[![Platform](https://img.shields.io/badge/Platform-Linux-F7DF1E?style=flat&logo=linux&logoColor=white)](https://github.com)
+[![Platform](https://img.shields.io/badge/Platform-Linux%20amd64%2Farm64-F7DF1E?style=flat&logo=linux&logoColor=white)](https://github.com/Geek0ne/ProxyMan)
 
 ## 📖 简介
 
@@ -55,28 +55,29 @@
 
 ## 📦 安装
 
+### 一键安装脚本
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Geek0ne/ProxyMan/main/install.sh | bash
+```
+
 ### 从源码编译
 
 ```bash
-# 克隆仓库
-git clone https://github.com/geek0ne/ProxyMan.git
+git clone https://github.com/Geek0ne/ProxyMan.git
 cd ProxyMan
-
-# 编译
-go build -o ProxyMan .
-
-# 安装到系统路径（可选）
+make build
 sudo cp ProxyMan /usr/local/bin/
 ```
 
-### 直接下载
+### 下载预编译二进制
 
 ```bash
-# 下载预编译二进制（Linux amd64）
-wget https://github.com/geek0ne/ProxyMan/releases/latest/download/ProxyMan-linux-amd64.tar.gz
-tar -xzf ProxyMan-linux-amd64.tar.gz
-chmod +x ProxyMan
-sudo cp ProxyMan /usr/local/bin/
+# Linux amd64（arm64 请替换为 linux-arm64）
+wget https://github.com/Geek0ne/ProxyMan/releases/download/v1.2.0/ProxyMan-1.2.0-linux-amd64.tar.gz
+tar -xzf ProxyMan-1.2.0-linux-amd64.tar.gz
+chmod +x ProxyMan-linux-amd64
+sudo cp ProxyMan-linux-amd64 /usr/local/bin/ProxyMan
 ```
 
 ## 🚀 快速开始
@@ -91,36 +92,44 @@ ProxyMan install v2ray
 ProxyMan install clash
 ```
 
-### 2. 配置代理服务器
-
-编辑配置文件，填入你的代理服务器信息：
+### 2. 导入节点或编辑配置
 
 ```bash
-# 编辑 Xray 配置
-ProxyMan config edit v2ray
-# 或直接编辑配置文件
-vim ~/.config/ProxyMan/engines/v2ray/config.json
+# 从订阅或节点链接导入并保存到本地节点库
+ProxyMan import "https://example.com/sub?token=xxx" --store
+ProxyMan import "vless://uuid@server:443?security=reality&pbk=KEY&sni=example.com#Node" --store
 
-# 编辑 Mihomo 配置
+# 查看节点与测速
+ProxyMan list
+ProxyMan probe
+
+# 写入引擎配置（可选 full 或 china-split）
+ProxyMan apply clash china-split
+# 或手动编辑
 ProxyMan config edit clash
-# 或直接编辑配置文件
-vim ~/.config/ProxyMan/engines/clash/config.yaml
 ```
 
-### 3. 启动代理
+### 3. 校验并启动代理
 
 ```bash
-# 启动 Xray
-ProxyMan start v2ray ~/.config/ProxyMan/engines/v2ray/config.json
+# 调用内核校验配置语法
+ProxyMan test clash
 
-# 启动 Mihomo
-ProxyMan start clash ~/.config/ProxyMan/engines/clash/config.yaml
+# 后台启动（自动记录 PID 与日志，配置文件路径可省略）
+ProxyMan start clash
+ProxyMan status
+ProxyMan log clash -f
+
+# 停止
+ProxyMan stop clash
 ```
 
 ### 4. 开启系统代理
 
 ```bash
+# 自动识别当前运行引擎端口（Clash 7890 / Xray 10809），也可用 --port 指定
 ProxyMan system-proxy enable
+source ~/.config/ProxyMan/proxy-env
 ```
 
 ### 5. 安装为 systemd 服务（可选）
@@ -141,58 +150,53 @@ sudo systemctl enable --now ProxyMan-mihomo
 
 | 命令 | 说明 |
 |------|------|
-| `ProxyMan import <link> --store` | 导入节点并保存到本地节点库 |
+| `ProxyMan import <link\|url> --store` | 导入节点或订阅并保存到本地节点库（支持 VMess/VLESS/Reality/Trojan/SS/Hysteria2/TUIC/AnyTLS） |
 | `ProxyMan list` | 列出已保存的节点 |
 | `ProxyMan remove <name>` | 删除指定节点 |
-| `ProxyMan probe [name...]` | 测速（TCP 握手延迟），结果按速度排序 |
+| `ProxyMan probe [name...]` | 测速（TCP 握手延迟），结果按速度排序并缓存 |
 | `ProxyMan probe --timeout 10s --jobs 16` | 自定义超时与并发 |
-| `ProxyMan apply <engine> [mode]` | 把节点库写入引擎配置 |
+| `ProxyMan apply <engine> [mode]` | 把节点库写入引擎配置（`--node <name>` 指定默认节点） |
 
-`apply` 的 `mode` 可选 `full`（全流量走代理）或 `china-split`（国内直连、国际代理）。
+`apply` 的 `mode` 可选 `full`（全流量走代理）或 `china-split`（国内直连、国际代理）。Xray 未指定 `--node` 时会自动选择测速最快的节点；Mihomo 在多节点时会自动生成 `Auto`（`url-test`）自动测速组。
 
 ### 引擎管理
 
 | 命令 | 说明 |
 |------|------|
-| `ProxyMan install <v2ray\|clash>` | 安装引擎 |
-| `ProxyMan uninstall <v2ray\|clash>` | 卸载引擎 |
-| `ProxyMan start <engine> <config>` | 启动引擎 |
-| `ProxyMan stop <engine>` | 停止引擎 |
-| `ProxyMan status` | 查看引擎状态 |
+| `ProxyMan install <v2ray\|clash>` | 安装引擎（也支持别名 `xray` / `mihomo`，自动校验 SHA256） |
+| `ProxyMan uninstall <v2ray\|clash>` | 停止并卸载引擎 |
+| `ProxyMan start <engine> [config]` | 后台启动引擎（记录 PID 与日志，省略 `config` 使用默认路径） |
+| `ProxyMan stop <engine>` | 优雅停止引擎（SIGTERM，超时后 SIGKILL） |
+| `ProxyMan status` | 查看引擎安装、版本与运行状态 |
 
 ### 配置管理
 
 | 命令 | 说明 |
 |------|------|
 | `ProxyMan config show` | 查看当前配置 |
-| `ProxyMan config set <key> <value>` | 设置配置项 |
+| `ProxyMan config set <key> <value>` | 设置配置项（支持 `workdir` / `loglevel` / `ipv6` / `systemproxy` / `v2ray_url` / `clash_url`） |
 | `ProxyMan config edit <engine>` | 编辑配置文件 |
 
 ### 流量分流
 
 | 命令 | 说明 |
 |------|------|
-| `ProxyMan split <engine> full` | 全代理模式 |
+| `ProxyMan split <engine> full` | 全代理模式（存在已保存节点时会保留节点重生成） |
 | `ProxyMan split <engine> china-split` | 国内直连模式 |
 
 ### 系统代理
 
 | 命令 | 说明 |
 |------|------|
-| `ProxyMan system-proxy enable` | 开启系统代理 |
-| `ProxyMan system-proxy disable` | 关闭系统代理 |
+| `ProxyMan system-proxy enable [--port N]` | 开启系统代理（默认自动检测端口） |
+| `ProxyMan system-proxy disable` | 关闭系统代理并清理 `/etc/environment` |
 | `ProxyMan system-proxy status` | 查看代理状态 |
 
-### 测试
+### 测试与日志
 
 | 命令 | 说明 |
 |------|------|
-| `ProxyMan test <engine>` | 测试引擎配置 |
-
-### 日志
-
-| 命令 | 说明 |
-|------|------|
+| `ProxyMan test <engine> [config]` | 调用内核校验配置语法（`xray run -test` / `mihomo -t`） |
 | `ProxyMan log <engine>` | 查看引擎日志 |
 | `ProxyMan log <engine> -f` | 实时跟踪日志输出 |
 
@@ -200,8 +204,9 @@ sudo systemctl enable --now ProxyMan-mihomo
 
 | 选项 | 说明 |
 |------|------|
-| `--dry-run` | 预演所有写操作，不实际落盘 |
+| `--dry-run` | 预演写操作，不实际落盘 |
 | `--config <path>` | 指定配置文件路径 |
+| `-v, --verbose` | 输出详细调试信息 |
 
 ## 📁 配置文件
 
@@ -209,17 +214,26 @@ sudo systemctl enable --now ProxyMan-mihomo
 
 ```
 ~/.config/ProxyMan/
-├── engines/
-│   ├── v2ray/
-│   │   ├── xray                    # Xray 二进制
-│   │   ├── config.json             # Xray 配置
-│   │   ├── geoip.dat               # GeoIP 数据库
-│   │   ├── geosite.dat             # GeoSite 数据库
-│   │   └── ProxyMan-xray.service  # systemd 服务
-│   └── clash/
-│       ├── mihomo                  # Mihomo 二进制
-│       ├── config.yaml             # Mihomo 配置
-│       └── ProxyMan-mihomo.service # systemd 服务
+├── .ProxyMan.yaml              # 全局配置
+├── nodes/
+│   └── nodes.json              # 本地节点库
+├── logs/
+│   ├── v2ray.log               # Xray 运行日志
+│   └── clash.log               # Mihomo 运行日志
+├── run/
+│   ├── v2ray.pid               # Xray PID 文件
+│   └── clash.pid               # Mihomo PID 文件
+└── engines/
+    ├── v2ray/
+    │   ├── xray                # Xray 二进制
+    │   ├── config.json         # Xray 配置
+    │   ├── geoip.dat           # GeoIP 数据库
+    │   ├── geosite.dat         # GeoSite 数据库
+    │   └── ProxyMan-xray.service
+    └── clash/
+        ├── mihomo              # Mihomo 二进制
+        ├── config.yaml         # Mihomo 配置
+        └── ProxyMan-mihomo.service
 ```
 
 ### Xray 配置示例 (config.json)
@@ -381,8 +395,8 @@ chmod +x ~/.config/ProxyMan/engines/clash/mihomo
 
 ## 📊 系统要求
 
-- **操作系统**：Linux (amd64)
-- **Go 版本**：1.26+ (编译时)
+- **操作系统**：Linux (`amd64` / `arm64`)
+- **Go 版本**：1.26+ (仅编译时)
 - **磁盘空间**：约 150MB (两个引擎)
 - **依赖**：无 (静态编译)
 
@@ -409,7 +423,7 @@ chmod +x ~/.config/ProxyMan/engines/clash/mihomo
 
 ## 📞 联系方式
 
-- Issues：[GitHub Issues](https://github.com/geek0ne/ProxyMan/issues)
+- Issues：[GitHub Issues](https://github.com/Geek0ne/ProxyMan/issues)
 - Email：nzl9100@gmail.com
 
 ---

@@ -39,6 +39,7 @@ Thumbs.db
 
 # Build artifacts
 ProxyMan-linux-amd64
+ProxyMan-linux-arm64
 dist/
 
 # Backup files

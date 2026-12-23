@@ -5,6 +5,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
+	"strings"
 
 	"github.com/Geek0ne/ProxyMan/internal/config"
 	"github.com/Geek0ne/ProxyMan/internal/engine"
@@ -13,8 +15,10 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// importStore makes 'import' persist parsed nodes instead of only printing them
-var importStore bool
+var (
+	importStore bool
+	proxyPort   int
+)
 
 // ==================== install ====================
 var installCmd = &cobra.Command{
@@ -25,14 +29,21 @@ var installCmd = &cobra.Command{
   - clash/mihomo: Mihomo (Clash Meta) with rule-based routing`,
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		engineName := args[0]
-		fmt.Printf("Installing %s...\n", engineName)
+		canonical, err := engine.NormalizeEngine(args[0])
+		if err != nil {
+			return err
+		}
+		if dryRun {
+			fmt.Printf("[DRY RUN] would install %s\n", canonical)
+			return nil
+		}
+		fmt.Printf("Installing %s...\n", canonical)
 		cfg := config.LoadConfig()
 		em := engine.NewManager(cfg)
-		if err := em.Install(engineName); err != nil {
+		if err := em.Install(canonical); err != nil {
 			return fmt.Errorf("install failed: %w", err)
 		}
-		fmt.Printf("✓ %s installed successfully\n", engineName)
+		fmt.Printf("✓ %s installed successfully\n", canonical)
 		return nil
 	},
 }
@@ -43,14 +54,21 @@ var uninstallCmd = &cobra.Command{
 	Short: "Uninstall a proxy engine",
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		engineName := args[0]
-		fmt.Printf("Uninstalling %s...\n", engineName)
+		canonical, err := engine.NormalizeEngine(args[0])
+		if err != nil {
+			return err
+		}
+		if dryRun {
+			fmt.Printf("[DRY RUN] would uninstall %s\n", canonical)
+			return nil
+		}
+		fmt.Printf("Uninstalling %s...\n", canonical)
 		cfg := config.LoadConfig()
 		em := engine.NewManager(cfg)
-		if err := em.Uninstall(engineName); err != nil {
+		if err := em.Uninstall(canonical); err != nil {
 			return fmt.Errorf("uninstall failed: %w", err)
 		}
-		fmt.Printf("✓ %s uninstalled successfully\n", engineName)
+		fmt.Printf("✓ %s uninstalled successfully\n", canonical)
 		return nil
 	},
 }
@@ -59,20 +77,32 @@ var uninstallCmd = &cobra.Command{
 var startCmd = &cobra.Command{
 	Use:   "start [engine] [config-file]",
 	Short: "Start a proxy engine with a configuration file",
-	Args:  cobra.MinimumNArgs(2),
+	Args:  cobra.RangeArgs(1, 2),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		engineName := args[0]
-		cfgFile := args[1]
-		if _, err := os.Stat(cfgFile); os.IsNotExist(err) {
-			return fmt.Errorf("config file not found: %s", cfgFile)
+		canonical, err := engine.NormalizeEngine(args[0])
+		if err != nil {
+			return err
 		}
-		fmt.Printf("Starting %s with %s...\n", engineName, filepath.Base(cfgFile))
 		cfg := config.LoadConfig()
 		em := engine.NewManager(cfg)
-		if err := em.Start(engineName, cfgFile); err != nil {
+		cfgPath := ""
+		if len(args) >= 2 {
+			cfgPath = args[1]
+		} else {
+			cfgPath = em.GetConfigPath(canonical)
+		}
+		if _, err := os.Stat(cfgPath); os.IsNotExist(err) {
+			return fmt.Errorf("config file not found: %s", cfgPath)
+		}
+		if dryRun {
+			fmt.Printf("[DRY RUN] would start %s with %s\n", canonical, cfgPath)
+			return nil
+		}
+		fmt.Printf("Starting %s with %s...\n", canonical, filepath.Base(cfgPath))
+		if err := em.Start(canonical, cfgPath); err != nil {
 			return fmt.Errorf("start failed: %w", err)
 		}
-		fmt.Printf("✓ %s started successfully\n", engineName)
+		fmt.Printf("✓ %s started successfully\n", canonical)
 		return nil
 	},
 }
@@ -83,14 +113,20 @@ var stopCmd = &cobra.Command{
 	Short: "Stop a running proxy engine",
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		engineName := args[0]
-		fmt.Printf("Stopping %s...\n", engineName)
+		canonical, err := engine.NormalizeEngine(args[0])
+		if err != nil {
+			return err
+		}
+		if dryRun {
+			fmt.Printf("[DRY RUN] would stop %s\n", canonical)
+			return nil
+		}
+		fmt.Printf("Stopping %s...\n", canonical)
 		cfg := config.LoadConfig()
 		em := engine.NewManager(cfg)
-		if err := em.Stop(engineName); err != nil {
+		if err := em.Stop(canonical); err != nil {
 			return fmt.Errorf("stop failed: %w", err)
 		}
-		fmt.Printf("✓ %s stopped successfully\n", engineName)
 		return nil
 	},
 }
@@ -109,7 +145,14 @@ var statusCmd = &cobra.Command{
 		fmt.Println("Proxy Engine Status:")
 		fmt.Println("====================")
 		for _, s := range statuses {
-			fmt.Printf("  %-10s  %s\n", s.Engine, s.State)
+			extra := ""
+			if s.Version != "" {
+				extra += "  " + s.Version
+			}
+			if s.PID > 0 {
+				extra += fmt.Sprintf("  (PID %d)", s.PID)
+			}
+			fmt.Printf("  %-10s  %-14s%s\n", s.Engine, s.State, extra)
 		}
 		return nil
 	},
@@ -132,6 +175,12 @@ var configShowCmd = &cobra.Command{
 		fmt.Printf("  Log Level:    %s\n", cfg.LogLevel)
 		fmt.Printf("  IPv6:         %v\n", cfg.IPv6)
 		fmt.Printf("  System Proxy: %v\n", cfg.SystemProxy)
+		if cfg.V2RayURL != "" {
+			fmt.Printf("  V2Ray URL:    %s\n", cfg.V2RayURL)
+		}
+		if cfg.ClashURL != "" {
+			fmt.Printf("  Clash URL:    %s\n", cfg.ClashURL)
+		}
 		return nil
 	},
 }
@@ -141,20 +190,41 @@ var configSetCmd = &cobra.Command{
 	Short: "Set a configuration value",
 	Args:  cobra.ExactArgs(2),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		key := args[0]
+		key := strings.ToLower(args[0])
 		value := args[1]
 		cfg := config.LoadConfig()
 		switch key {
 		case "workdir":
 			cfg.WorkDir = value
 		case "loglevel":
-			cfg.LogLevel = value
+			switch strings.ToLower(value) {
+			case "debug", "info", "warning", "warn", "error", "none":
+				cfg.LogLevel = strings.ToLower(value)
+			default:
+				return fmt.Errorf("invalid loglevel: %s (use debug|info|warning|error|none)", value)
+			}
 		case "ipv6":
-			cfg.IPv6 = value == "true"
+			b, err := strconv.ParseBool(value)
+			if err != nil {
+				return fmt.Errorf("invalid boolean for ipv6: %s", value)
+			}
+			cfg.IPv6 = b
 		case "systemproxy":
-			cfg.SystemProxy = value == "true"
+			b, err := strconv.ParseBool(value)
+			if err != nil {
+				return fmt.Errorf("invalid boolean for systemproxy: %s", value)
+			}
+			cfg.SystemProxy = b
+		case "v2ray_url":
+			cfg.V2RayURL = value
+		case "clash_url":
+			cfg.ClashURL = value
 		default:
 			return fmt.Errorf("unknown config key: %s", key)
+		}
+		if dryRun {
+			fmt.Printf("[DRY RUN] would set %s = %s\n", key, value)
+			return nil
 		}
 		if err := config.SaveConfig(cfg); err != nil {
 			return fmt.Errorf("save failed: %w", err)
@@ -169,18 +239,21 @@ var configEditCmd = &cobra.Command{
 	Short: "Open config file in editor",
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		engineName := args[0]
+		canonical, err := engine.NormalizeEngine(args[0])
+		if err != nil {
+			return err
+		}
 		cfg := config.LoadConfig()
 		em := engine.NewManager(cfg)
-		configPath := em.GetConfigPath(engineName)
-		if configPath == "" {
-			return fmt.Errorf("no config found for %s. Run 'ProxyMan install %s' first", engineName, engineName)
+		configPath := em.GetConfigPath(canonical)
+		if _, err := os.Stat(configPath); os.IsNotExist(err) {
+			return fmt.Errorf("no config found for %s. Run 'ProxyMan install %s' first", canonical, canonical)
 		}
 		editor := os.Getenv("EDITOR")
 		if editor == "" {
 			editor = "vi"
 		}
-		fmt.Printf("Editing %s config: %s\n", engineName, configPath)
+		fmt.Printf("Editing %s config: %s\n", canonical, configPath)
 		c := exec.Command(editor, configPath)
 		c.Stdin = os.Stdin
 		c.Stdout = os.Stdout
@@ -191,33 +264,32 @@ var configEditCmd = &cobra.Command{
 
 // ==================== test ====================
 var testCmd = &cobra.Command{
-	Use:   "test [engine]",
-	Short: "Test proxy connection",
-	Args:  cobra.ExactArgs(1),
+	Use:   "test [engine] [config-file]",
+	Short: "Validate engine configuration with the installed core",
+	Args:  cobra.RangeArgs(1, 2),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		engineName := args[0]
+		canonical, err := engine.NormalizeEngine(args[0])
+		if err != nil {
+			return err
+		}
 		cfg := config.LoadConfig()
 		em := engine.NewManager(cfg)
-		configPath := em.GetConfigPath(engineName)
-		if configPath == "" {
-			return fmt.Errorf("no config found for %s", engineName)
+		configPath := ""
+		if len(args) >= 2 {
+			configPath = args[1]
+		} else {
+			configPath = em.GetConfigPath(canonical)
 		}
-		fmt.Printf("Testing %s connection...\n", engineName)
+		if _, err := os.Stat(configPath); os.IsNotExist(err) {
+			return fmt.Errorf("no config found for %s: %s", canonical, configPath)
+		}
+
+		fmt.Printf("Testing %s configuration...\n", canonical)
 		fmt.Printf("Config: %s\n", configPath)
-		engineDir := filepath.Join(cfg.WorkDir, "engines", engineName)
-		var binary string
-		switch engineName {
-		case "v2ray", "xray":
-			binary = filepath.Join(engineDir, "xray")
-		case "clash", "mihomo":
-			binary = filepath.Join(engineDir, "mihomo")
+		if err := em.TestConfig(canonical, configPath); err != nil {
+			return err
 		}
-		if _, err := os.Stat(binary); os.IsNotExist(err) {
-			return fmt.Errorf("engine binary not found: %s", binary)
-		}
-		fmt.Printf("✓ Binary: %s\n", binary)
-		fmt.Printf("✓ Config: %s\n", configPath)
-		fmt.Println("✓ Engine is ready to start")
+		fmt.Println("✓ Configuration is valid and ready to start")
 		return nil
 	},
 }
@@ -227,33 +299,70 @@ var splitCmd = &cobra.Command{
 	Use:   "split [engine] [mode]",
 	Short: "Configure traffic splitting (auto-split domestic/international)",
 	Long: `Configure automatic traffic splitting:
-  - full: All traffic goes through proxy (default)
-  - china-split: Domestic traffic direct, international through proxy`,
+  - full: All traffic goes through proxy
+  - china-split: Domestic traffic direct, international through proxy
+
+When stored nodes exist, ProxyMan regenerates the config using those nodes
+instead of overwriting with placeholder templates.`,
 	Args: cobra.ExactArgs(2),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		engineName := args[0]
+		canonical, err := engine.NormalizeEngine(args[0])
+		if err != nil {
+			return err
+		}
 		mode := args[1]
 		if mode != "full" && mode != "china-split" {
 			return fmt.Errorf("invalid mode: %s (use 'full' or 'china-split')", mode)
 		}
+
 		cfg := config.LoadConfig()
-		engineDir := filepath.Join(cfg.WorkDir, "engines", engineName)
+		engineDir := filepath.Join(cfg.WorkDir, "engines", canonical)
 		if _, err := os.Stat(engineDir); os.IsNotExist(err) {
-			return fmt.Errorf("%s is not installed", engineName)
+			return fmt.Errorf("%s is not installed", canonical)
 		}
+
+		store := nstore.NewStore(cfg.WorkDir)
+		warnStoreLoadError(store)
+		nodes := store.List()
+
 		var configPath string
-		var err error
-		switch engineName {
-		case "v2ray", "xray":
-			configPath, err = engine.WriteXrayConfig(engineDir, cfg.LogLevel, "vmess", nil)
-		case "clash", "mihomo":
-			configPath, err = engine.WriteMihomoConfig(engineDir, cfg.LogLevel, mode)
-		default:
-			return fmt.Errorf("unsupported engine: %s", engineName)
+		if len(nodes) > 0 {
+			gen := nstore.NewGenerator(engineDir, cfg.LogLevel, nstore.SplitMode(mode))
+			if dryRun {
+				var content string
+				if canonical == "v2ray" {
+					configPath, content, err = gen.RenderXray(nodes)
+				} else {
+					configPath, content, err = gen.RenderClash(nodes)
+				}
+				if err != nil {
+					return fmt.Errorf("render config: %w", err)
+				}
+				fmt.Printf("[DRY RUN] would update %s (mode: %s, nodes: %d)\n\n%s\n", configPath, mode, len(nodes), content)
+				return nil
+			}
+			if canonical == "v2ray" {
+				configPath, err = gen.WriteXray(nodes)
+			} else {
+				configPath, err = gen.WriteClash(nodes)
+			}
+		} else {
+			if dryRun {
+				fmt.Printf("[DRY RUN] would write template config for %s (mode: %s)\n", canonical, mode)
+				return nil
+			}
+			fmt.Println("  (no stored nodes found — writing template config)")
+			switch canonical {
+			case "v2ray":
+				configPath, err = engine.WriteXrayConfig(engineDir, cfg.LogLevel, "vmess", nil)
+			case "clash":
+				configPath, err = engine.WriteMihomoConfig(engineDir, cfg.LogLevel, mode)
+			}
 		}
 		if err != nil {
 			return fmt.Errorf("generate config: %w", err)
 		}
+
 		fmt.Printf("✓ Config updated: %s\n", configPath)
 		fmt.Printf("✓ Mode: %s\n", mode)
 		if mode == "china-split" {
@@ -272,15 +381,18 @@ var importCmd = &cobra.Command{
 	Short: "Import proxy configuration from link or subscription URL",
 	Long: `Import proxy configuration from various sources:
   - vmess:// links
-  - vless:// links
+  - vless:// links (including Reality and gRPC)
   - trojan:// links
-  - ss:// links
-  - Subscription URLs (airport links)
+  - ss:// links (SIP002 and legacy)
+  - hysteria:// / hysteria2:// / hy2:// links
+  - tuic:// links
+  - anytls:// links
+  - Subscription URLs (base64 or plain-text link lists)
 
 Examples:
-  ProxyMan import "vmess://eyJ2IjoiMiIs..."
-  ProxyMan import "vless://uuid@server:port?security=tls#name"
-  ProxyMan import "https://example.com/sub?token=xxx"`,
+  ProxyMan import "vmess://eyJ2IjoiMiIs..." --store
+  ProxyMan import "vless://uuid@server:port?security=tls#name" --store
+  ProxyMan import "https://example.com/sub?token=xxx" --store`,
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		input := args[0]
@@ -301,9 +413,10 @@ Examples:
 			if importStore {
 				cfg := config.LoadConfig()
 				store := nstore.NewStore(cfg.WorkDir)
+				warnStoreLoadError(store)
 				added := 0
-				for _, p := range sub.Proxies {
-					if store.Add(nstore.FromProxyNode(&p, "subscription")) {
+				for i := range sub.Proxies {
+					if store.Add(nstore.FromProxyNode(&sub.Proxies[i], "subscription")) {
 						added++
 					}
 				}
@@ -339,6 +452,7 @@ Examples:
 			if importStore {
 				cfg := config.LoadConfig()
 				store := nstore.NewStore(cfg.WorkDir)
+				warnStoreLoadError(store)
 				isNew := store.Add(nstore.FromProxyNode(p, protocol))
 				if dryRun {
 					fmt.Printf("\n[DRY RUN] would store node %q into %s\n", p.Name, store.Path())
@@ -357,7 +471,7 @@ Examples:
 			}
 
 		default:
-			return fmt.Errorf("无法识别的输入格式: %s\n支持: vmess://, vless://, trojan://, ss://, 订阅链接", input)
+			return fmt.Errorf("无法识别的输入格式: %s\n支持: vmess://, vless://, trojan://, ss://, hysteria2://, hy2://, tuic://, anytls://, 订阅链接", input)
 		}
 		return nil
 	},
@@ -374,11 +488,24 @@ var systemProxyCmd = &cobra.Command{
 		sp := config.NewSystemProxy(cfg)
 		switch action {
 		case "enable":
-			if err := sp.Enable(); err != nil {
+			port := proxyPort
+			if port == 0 {
+				port = sp.DetectPort()
+			}
+			if dryRun {
+				fmt.Printf("[DRY RUN] would enable system proxy on http://127.0.0.1:%d (%s)\n", port, sp.EnvFile())
+				return nil
+			}
+			if err := sp.EnableWithPort(port); err != nil {
 				return fmt.Errorf("enable failed: %w", err)
 			}
-			fmt.Println("✓ System proxy enabled")
+			fmt.Printf("✓ System proxy enabled (http://127.0.0.1:%d)\n", port)
+			fmt.Printf("  Load in current shell: source %s\n", sp.EnvFile())
 		case "disable":
+			if dryRun {
+				fmt.Printf("[DRY RUN] would disable system proxy (%s)\n", sp.EnvFile())
+				return nil
+			}
 			if err := sp.Disable(); err != nil {
 				return fmt.Errorf("disable failed: %w", err)
 			}
@@ -390,6 +517,7 @@ var systemProxyCmd = &cobra.Command{
 			}
 			if enabled {
 				fmt.Println("System proxy: ENABLED")
+				fmt.Printf("  Env file: %s\n", sp.EnvFile())
 			} else {
 				fmt.Println("System proxy: DISABLED")
 			}
@@ -402,6 +530,7 @@ var systemProxyCmd = &cobra.Command{
 
 func init() {
 	importCmd.Flags().BoolVar(&importStore, "store", false, "persist parsed nodes to the local store")
+	systemProxyCmd.Flags().IntVar(&proxyPort, "port", 0, "local HTTP proxy port (0 = auto-detect active engine)")
 
 	configCmd.AddCommand(configShowCmd)
 	configCmd.AddCommand(configSetCmd)

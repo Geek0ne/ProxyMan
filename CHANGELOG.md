@@ -1,5 +1,40 @@
 # Changelog
 
+## v1.2.0 — 2026-12-23
+
+### 修复
+
+- 引擎进程生命周期改为 PID 文件持久化管理，打通跨命令 `start` / `stop` / `status` / `log`
+- `start` 启动时自动重定向 stdout/stderr 至 `~/.config/ProxyMan/logs/<engine>.log`，并支持省略配置文件路径
+- `stop` 改为先发送 `SIGTERM` 优雅退出，超时后再 `SIGKILL`
+- 统一 `v2ray`/`xray` 与 `clash`/`mihomo` 别名归一化
+- 修复 Mihomo 单文件 `.gz` 解压失败问题，新增 pure-Go `.gz`/`.tar.gz` 解压及 Zip Slip / Tar Slip 路径边界检查
+- 修复 `SystemdServiceTemplate` 与 `WriteTProxyService` 对 Mihomo 误用 Xray 参数的问题
+- 实现真正的 SHA256 校验（优先校验 GitHub Release `digest`，回退 `.dgst` / `sha256sums` 文件）
+- 修复 GitHub API JSON 解析与 HTTP 超时/镜像回退
+- 修复协议链接解析：VMess 数字端口、VLESS Reality/gRPC 参数、SIP002/传统 SS 格式、Hysteria2/TUIC/AnyTLS 认证与查询参数、短链接切片 panic、订阅多格式 base64
+- 修复节点库 JSON 损坏时静默覆盖问题（自动备份并告警）
+- 修复中文/emoji 节点名按字节截断乱码
+- 修复 `config.LoadConfig` 在读取 `workdir` 前提前创建目录的问题
+- 修复 `rules.Matcher` 域名后缀边界匹配
+
+### 新增
+
+- `test` 命令调用内核自检配置（`xray run -test` / `mihomo -t`）
+- `apply` 新增 `--node` 参数；Xray 未指定时自动选择测速最快节点，并跳过不兼容协议；Mihomo 多节点时生成单个 `Auto` `url-test` 自动测速组
+- `split` 在存在已保存节点时基于节点库重生成配置，不再直接覆盖为占位模板
+- `system-proxy enable` 支持 `--port` 并自动检测当前运行引擎端口，`disable` 同步清理 `/etc/environment`
+- `--dry-run` 覆盖 `install`、`uninstall`、`start`、`stop`、`remove`、`probe`、`config set`、`split`、`system-proxy`
+- `--verbose` 改为全局持久选项
+- 支持 Linux `amd64` 与 `arm64` 构建与安装脚本
+- 补充 `parser`、`node`、`engine`、`config`、`rules` 单元测试及 GitHub Actions CI 工作流
+
+### 变更
+
+- 去重 `node/generate.go` 的 `Write*` 与 `Render*` 逻辑
+- 修正 `Makefile` 的 `ldflags` 注入目标包路径与 `dist/` 目录创建
+- 修正 `install.sh` 仓库地址、版本号、架构检测与 SHA256 校验
+
 ## v1.1.0 — 2026-09-30
 
 ### 新增
