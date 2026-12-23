@@ -1,13 +1,18 @@
-# ProxyMan
+<p align="center">
+  <img src="assets/banner.png" alt="ProxyMan" width="820">
+</p>
+
+<p align="center">
+  <a href="https://github.com/Geek0ne/ProxyMan/releases/latest"><img src="https://img.shields.io/badge/Release-v1.2.0-0891b2?style=flat-square&labelColor=161b22" alt="Release"></a>
+  <a href="https://go.dev"><img src="https://img.shields.io/badge/Go-1.26%2B-0284c7?style=flat-square&labelColor=161b22&logo=go&logoColor=38bdf8" alt="Go"></a>
+  <a href="https://github.com/Geek0ne/ProxyMan"><img src="https://img.shields.io/badge/Platform-Linux%20amd64%20%7C%20arm64-6366f1?style=flat-square&labelColor=161b22&logo=linux&logoColor=a5b4fc" alt="Platform"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-059669?style=flat-square&labelColor=161b22&logo=opensourceinitiative&logoColor=34d399" alt="License"></a>
+</p>
 
 > **One binary to rule them all — manage Xray and Mihomo, every protocol, one command.**
 > 一个二进制，管好双引擎。全协议，一条命令。
 >
 > **当前版本 v1.2.0** — 修复进程管理与校验流程，完善协议解析、配置自检与 arm64 支持
-
-[![Go](https://img.shields.io/badge/Go-1.26%2B-00ADD8?style=flat&logo=go&logoColor=white)](https://golang.org)
-[![License](https://img.shields.io/badge/License-MIT-FF6B35?style=flat&logo=opensourceinitiative&logoColor=white)](LICENSE)
-[![Platform](https://img.shields.io/badge/Platform-Linux%20amd64%2Farm64-F7DF1E?style=flat&logo=linux&logoColor=white)](https://github.com/Geek0ne/ProxyMan)
 
 ## 📖 简介
 
